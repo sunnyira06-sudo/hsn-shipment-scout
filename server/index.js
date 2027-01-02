@@ -221,6 +221,179 @@ app.get("/api/census-check", async (req, res) => {
   }
 });
 
+
+const censusResearchCache = new Map();
+const censusResearchInFlight = new Map();
+const CENSUS_RESEARCH_TTL = 15 * 60 * 1000;
+
+async function censusFetchMonth(flow, code, period) {
+  const isImport = flow === "M";
+  const url = new URL(`https://api.census.gov/data/timeseries/intltrade/${isImport ? "imports" : "exports"}/hs`);
+  url.searchParams.set("get", isImport
+    ? "CTY_CODE,CTY_NAME,I_COMMODITY,I_COMMODITY_LDESC,GEN_VAL_MO"
+    : "CTY_CODE,CTY_NAME,E_COMMODITY,E_COMMODITY_LDESC,ALL_VAL_MO");
+  url.searchParams.set("time", period);
+  url.searchParams.set(isImport ? "I_COMMODITY" : "E_COMMODITY", code);
+  url.searchParams.set("key", CENSUS_API_KEY);
+
+  let attempt = 0;
+  while (attempt < 4) {
+    const response = await fetch(url);
+    if (response.status === 204) return [];
+    if (response.status === 429 || response.status >= 500) {
+      attempt += 1;
+      if (attempt >= 4) {
+        const error = new Error(`Census API remained unavailable (HTTP ${response.status}). Please retry shortly.`);
+        error.status = 502;
+        throw error;
+      }
+      await wait(Math.min(1000 * (2 ** attempt), 8000));
+      continue;
+    }
+    const bodyText = await response.text();
+    if (!response.ok) {
+      const error = new Error(`Census API returned HTTP ${response.status}: ${bodyText.slice(0, 180)}`);
+      error.status = response.status;
+      throw error;
+    }
+    let rows;
+    try { rows = JSON.parse(bodyText); }
+    catch { throw new Error("Census returned an unreadable response."); }
+    if (!Array.isArray(rows) || rows.length < 2) return [];
+    const headers = rows[0];
+    return rows.slice(1).map(values => Object.fromEntries(headers.map((key, index) => [key, values[index]])));
+  }
+  return [];
+}
+
+async function runLimited(items, limit, worker) {
+  const output = new Array(items.length);
+  let next = 0;
+  async function runner() {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      output[index] = await worker(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runner));
+  return output;
+}
+
+app.get("/api/census-research", async (req, res) => {
+  if (!CENSUS_API_KEY) return res.status(503).json({ error: "Census API key is not configured." });
+  const code = String(req.query.hsCode || "");
+  const reporterCode = String(req.query.reporterCode || "");
+  const reporterName = String(req.query.reporterName || "United States");
+  const start = Number(req.query.startYear), end = Number(req.query.endYear);
+  if (reporterCode !== "840") return res.status(400).json({ error: "The Census source provides US-reported trade data. Select United States as the reporting country." });
+  if (!/^\\d{4}(?:\\d{2})?$/.test(code)) return res.status(400).json({ error: "US Census HS searches support 4- or 6-digit HS codes. Eight-digit codes are not available in this HS dataset." });
+  const currentYear = new Date().getUTCFullYear();
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2010 || end > currentYear || start > end || end - start > 9) {
+    return res.status(400).json({ error: "US Census monthly trade data is available from 2010 onward. Choose a period of up to 10 years." });
+  }
+  const cacheKey = [code, start, end].join("|");
+  const cached = censusResearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.createdAt < CENSUS_RESEARCH_TTL) return res.json({ ...cached.value, cache: "hit" });
+  if (censusResearchInFlight.has(cacheKey)) {
+    try { return res.json({ ...(await censusResearchInFlight.get(cacheKey)), cache: "coalesced" }); }
+    catch (error) { return res.status(error.status || 502).json({ error: error.message }); }
+  }
+
+  const job = (async () => {
+    const periods = [];
+    for (let year = start; year <= end; year += 1) {
+      for (let month = 1; month <= 12; month += 1) {
+        periods.push(`${year}-${String(month).padStart(2, "0")}`);
+      }
+    }
+    const monthly = await runLimited(periods, 3, async period => {
+      const [imports, exports] = await Promise.all([
+        censusFetchMonth("M", code, period),
+        censusFetchMonth("X", code, period)
+      ]);
+      return { period, imports, exports };
+    });
+
+    const partnerMap = new Map();
+    const worldTotals = new Map();
+    let productName = `HS ${code}`;
+    for (const month of monthly) {
+      for (const [flow, rows, valueField] of [
+        ["M", month.imports, "GEN_VAL_MO"],
+        ["X", month.exports, "ALL_VAL_MO"]
+      ]) {
+        for (const row of rows) {
+          productName = row.I_COMMODITY_LDESC || row.E_COMMODITY_LDESC || productName;
+          const value = Number(row[valueField]);
+          if (!Number.isFinite(value)) continue;
+          const year = Number(month.period.slice(0, 4));
+          const partnerCode = String(row.CTY_CODE ?? "");
+          const partner = String(row.CTY_NAME || "Unspecified");
+          if (partner.toUpperCase().includes("TOTAL FOR ALL COUNTRIES") || partnerCode === "-") {
+            const key = `${year}-${flow}`;
+            worldTotals.set(key, (worldTotals.get(key) || 0) + value);
+            continue;
+          }
+          const key = [year, flow, partnerCode].join("|");
+          const item = partnerMap.get(key) || {
+            year, period: month.period, flow, partnerCode, partner,
+            hsCode: code, product: productName, tradeValue: 0,
+            netWeight: null, quantity: null, reporter: "United States"
+          };
+          item.tradeValue += value;
+          partnerMap.set(key, item);
+        }
+      }
+    }
+    const partners = [...partnerMap.values()].sort((a, b) => b.tradeValue - a.tradeValue);
+    const yearFlowTotals = new Map();
+    for (const row of partners) {
+      const key = `${row.year}-${row.flow}`;
+      yearFlowTotals.set(key, (yearFlowTotals.get(key) || 0) + row.tradeValue);
+    }
+    const totals = [];
+    for (let year = start; year <= end; year += 1) {
+      for (const flow of ["M", "X"]) {
+        const key = `${year}-${flow}`;
+        const value = worldTotals.has(key) ? worldTotals.get(key) : (yearFlowTotals.get(key) || 0);
+        if (value > 0) totals.push({
+          year, period: String(year), flow, partnerCode: "0", partner: "World",
+          hsCode: code, product: productName, tradeValue: value,
+          netWeight: null, quantity: null, reporter: "United States"
+        });
+      }
+    }
+    const result = {
+      reporterName: "United States",
+      reporterCode: 840,
+      hsCode: code,
+      startYear: start,
+      endYear: end,
+      totals,
+      partners,
+      source: "US Census Bureau International Trade API",
+      sourceUrls: [
+        "https://api.census.gov/data/timeseries/intltrade/imports/hs",
+        "https://api.census.gov/data/timeseries/intltrade/exports/hs"
+      ],
+      retrievedAt: new Date().toISOString(),
+      cache: "miss",
+      limits: {
+        note: "US-reported monthly trade statistics from January 2010 onward. Census HS dataset supports 4- and 6-digit HS codes; 8-digit codes are not supported. Quantities and net weights are not included in this initial integration."
+      }
+    };
+    censusResearchCache.set(cacheKey, { value: result, createdAt: Date.now() });
+    if (censusResearchCache.size > 100) censusResearchCache.delete(censusResearchCache.keys().next().value);
+    return result;
+  })();
+
+  censusResearchInFlight.set(cacheKey, job);
+  try { res.json(await job); }
+  catch (error) { res.status(error.status || 502).json({ error: error.message || "Unable to retrieve US Census trade data." }); }
+  finally { censusResearchInFlight.delete(cacheKey); }
+});
+
 app.get("/api/health", (_req, res) => res.json({
   ok: true,
   apiKeyConfigured: Boolean(API_KEY),

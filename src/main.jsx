@@ -31,7 +31,7 @@ function App(){
   const [data,setData] = useState(null);
   const [tab,setTab] = useState("overview");
   const country = countryOptions.find(c=>String(c.code)===countryCode);
-  const productMatches = useMemo(()=>{const q=productQuery.trim().toLowerCase();if(!q||/^\\d+$/.test(q))return [];return productCatalog.filter(([name,code])=>name.toLowerCase().includes(q)||code.includes(q)).slice(0,8);},[productQuery]);
+  const productMatches = useMemo(()=>{const q=productQuery.trim().toLowerCase();if(!q||/^\d+$/.test(q))return [];return productCatalog.filter(([name,code])=>name.toLowerCase().includes(q)||code.includes(q)).slice(0,8);},[productQuery]);
   function chooseProduct(name,code){setHsCode(code);setProductQuery(name+" ("+code+")");setShowProductMatches(false);}
 
   async function submit(e){
@@ -39,9 +39,9 @@ function App(){
     setError(""); setData(null); setLoading(true);
     try{
       const typedCode=productQuery.trim();
-      const codeMatch=typedCode.match(/\\b\\d{4}(?:\\d{2}){0,2}\\b/);
+      const codeMatch=typedCode.match(/\b\d{4}(?:\d{2}){0,2}\b/);
       const resolvedCode=codeMatch?codeMatch[0]:hsCode.trim();
-      if(!/^\\d{4}(?:\\d{2}){0,2}$/.test(resolvedCode))throw new Error("Enter a 4-, 6- or 8-digit HS code, or choose a product suggestion.");
+      if(!/^\d{4}(?:\d{2}){0,2}$/.test(resolvedCode))throw new Error("Enter a 4-, 6- or 8-digit HS code, or choose a product suggestion.");
       const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:resolvedCode,startYear,endYear});
       const response = await fetch(`/api/research?${q}`);
       const body = await response.json();
@@ -99,7 +99,7 @@ function App(){
       <section className="search-card">
         <div className="search-heading"><div><h2>Start your research</h2><p>Enter a product code and select the reporting country.</p></div><span className="secure-label"><Database size={14}/> Live source connection</span></div>
         <form onSubmit={submit} className="search-form">
-          <label>Product name or HS code<div className="product-search-wrap"><input value={productQuery} onFocus={()=>setShowProductMatches(true)} onChange={e=>{setProductQuery(e.target.value);setHsCode(e.target.value.replace(/\\D/g,""));setShowProductMatches(true);}} required placeholder="e.g. leather handbags or 420221" autoComplete="off"/>{showProductMatches&&productMatches.length>0&&<div className="product-suggestions">{productMatches.map(([name,code])=><button type="button" key={name} onClick={()=>chooseProduct(name,code)}><span>{name}</span><b>{code}</b></button>)}</div>}</div><small>Search by product name or enter a 4-, 6- or 8-digit HS code.</small></label>
+          <label>Product name or HS code<div className="product-search-wrap"><input value={productQuery} onFocus={()=>setShowProductMatches(true)} onChange={e=>{setProductQuery(e.target.value);setHsCode(e.target.value.replace(/\D/g,""));setShowProductMatches(true);}} required placeholder="e.g. leather handbags or 420221" autoComplete="off"/>{showProductMatches&&productMatches.length>0&&<div className="product-suggestions">{productMatches.map(([name,code])=><button type="button" key={name} onClick={()=>chooseProduct(name,code)}><span>{name}</span><b>{code}</b></button>)}</div>}</div><small>Search by product name or enter a 4-, 6- or 8-digit HS code.</small></label>
           <label>Reporting country<select value={countryCode} onChange={e=>setCountryCode(e.target.value)}>{countryOptions.map(c=><option key={c.code} value={c.code}>{c.name}</option>)}</select><small>Country whose trade flows are being reported.</small></label>
           <label>From year<select value={startYear} onChange={e=>setStartYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>
           <label>To year<select value={endYear} onChange={e=>setEndYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>

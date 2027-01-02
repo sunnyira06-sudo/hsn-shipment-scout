@@ -177,7 +177,56 @@ app.get("/api/research", async (req, res) => {
   }
 });
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, apiKeyConfigured: Boolean(API_KEY) }));
+
+const CENSUS_API_KEY = process.env.CENSUS_API_KEY || "";
+
+app.get("/api/census-check", async (req, res) => {
+  if (!CENSUS_API_KEY) {
+    return res.status(503).json({ ok: false, error: "CENSUS_API_KEY is not configured in Render." });
+  }
+  const code = String(req.query.hsCode || "850440");
+  const year = String(req.query.year || "2025");
+  if (!/^\\d{4}(?:\\d{2}){0,2}$/.test(code) || code.length === 8) {
+    return res.status(400).json({ ok: false, error: "Census HS test supports 4- or 6-digit codes (and 10-digit US tariff codes), not 8-digit codes." });
+  }
+  if (!/^20\\d{2}$/.test(year)) {
+    return res.status(400).json({ ok: false, error: "Enter a four-digit year." });
+  }
+  async function check(flow) {
+    const isImport = flow === "imports";
+    const url = new URL(`https://api.census.gov/data/timeseries/intltrade/${flow}/hs`);
+    url.searchParams.set("get", isImport
+      ? "I_COMMODITY,I_COMMODITY_LDESC,CTY_CODE,CTY_NAME,GEN_VAL_MO,time"
+      : "E_COMMODITY,E_COMMODITY_LDESC,CTY_CODE,CTY_NAME,ALL_VAL_MO,time");
+    url.searchParams.set("time", `${year}-01`);
+    url.searchParams.set(isImport ? "I_COMMODITY" : "E_COMMODITY", code);
+    url.searchParams.set("key", CENSUS_API_KEY);
+    const response = await fetch(url);
+    const text = await response.text();
+    if (!response.ok) {
+      const error = new Error(`Census ${flow} API returned HTTP ${response.status}: ${text.slice(0, 180)}`);
+      error.status = response.status;
+      throw error;
+    }
+    let rows;
+    try { rows = JSON.parse(text); } catch { throw new Error("Census returned an unreadable response."); }
+    return { rows: Array.isArray(rows) ? Math.max(0, rows.length - 1) : 0, sample: Array.isArray(rows) ? rows.slice(0, 3) : [], endpoint: url.origin + url.pathname };
+  }
+  try {
+    const imports = await check("imports");
+    const exports = await check("exports");
+    res.json({ ok: true, source: "US Census Bureau", hsCode: code, year, imports, exports, note: "Connection test uses January only. Full integration will retrieve all requested months and preserve source-specific reporting." });
+  } catch (error) {
+    res.status(error.status || 502).json({ ok: false, error: error.message });
+  }
+});
+
+app.get("/api/health", (_req, res) => res.json({
+  ok: true,
+  apiKeyConfigured: Boolean(API_KEY),
+  censusApiKeyConfigured: Boolean(CENSUS_API_KEY),
+  wtoStandardKeyConfigured: Boolean(process.env.WTO_TTD_API_KEY)
+}));
 if (process.env.NODE_ENV === "production") {
   const dist = path.resolve(__dirname, "../dist");
   app.use(express.static(dist));

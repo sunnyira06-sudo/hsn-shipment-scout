@@ -9,7 +9,7 @@ import "./style.css";
 
 countries.registerLocale(en);
 const countryOptions = Object.entries(countries.getNames("en", {select:"official"}))
-  .map(([alpha2,name])=>({code:Number(countries.alpha2ToNumeric(alpha2)),name}))
+  .map(([alpha2,name])=>({code:Number(countries.alpha2ToNumeric(alpha2)),name,iso3:countries.alpha2ToAlpha3(alpha2)}))
   .filter(c=>Number.isFinite(c.code))
   .sort((a,b)=>a.name.localeCompare(b.name));
 const fmt = (n) => new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n || 0);
@@ -42,7 +42,7 @@ function App(){
       const codeMatch=typedCode.match(/\b\d{4}(?:\d{2}){0,2}\b/);
       const resolvedCode=codeMatch?codeMatch[0]:hsCode.trim();
       if(!/^\d{4}(?:\d{2}){0,2}$/.test(resolvedCode))throw new Error("Enter a 4-, 6- or 8-digit HS code, or choose a product suggestion.");
-      const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:resolvedCode,startYear,endYear});
+      const q = new URLSearchParams({reporterCode:countryCode,reporterISO:country?.iso3 || "",reporterName:country?.name || "",hsCode:resolvedCode,startYear,endYear});
       const apiPath = countryCode === "840" ? "/api/census-research" : "/api/research";
       if(countryCode === "840" && resolvedCode.length === 8) throw new Error("US Census supports 4- or 6-digit HS codes in this search. Please use the 6-digit HS code.");
       const response = await fetch(`${apiPath}?${q}`);

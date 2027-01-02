@@ -187,9 +187,20 @@ app.get("/api/research", async (req, res) => {
       reporter: r.reporterDesc || reporterName
     });
     const totals = [...importsTotal.rows.map(clean), ...exportsTotal.rows.map(clean)];
-    const partners = [...importsPartners.rows.map(clean), ...exportsPartners.rows.map(clean)]
-      .filter(r => Number(r.partnerCode) !== 0 && Number.isFinite(r.tradeValue))
-      .sort((a, b) => b.tradeValue - a.tradeValue);
+    const partnerRows = [...importsPartners.rows.map(clean), ...exportsPartners.rows.map(clean)]
+      .filter(r => Number(r.partnerCode) !== 0 && Number.isFinite(r.tradeValue));
+    // Remove only exact duplicate observations returned by the upstream API.
+    // Keep distinct years, partners, flows, periods, and values intact.
+    const seenPartnerObservations = new Set();
+    const partners = partnerRows.filter(r => {
+      const fingerprint = [
+        r.year, r.period, r.flow, r.partnerCode, r.hsCode,
+        r.tradeValue, r.quantity, r.netWeight, r.quantityUnit
+      ].join("|");
+      if (seenPartnerObservations.has(fingerprint)) return false;
+      seenPartnerObservations.add(fingerprint);
+      return true;
+    }).sort((a, b) => b.tradeValue - a.tradeValue);
     const result = {
       reporterName,
       reporterCode: Number(resolvedReporterCode),

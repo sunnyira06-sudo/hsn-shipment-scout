@@ -1,0 +1,125 @@
+import React, { useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import countries from "i18n-iso-countries";
+import en from "i18n-iso-countries/langs/en.json";
+import { Search, Globe2, ArrowDownToLine, FileSpreadsheet, FileText, ExternalLink, RefreshCw, Database, TrendingUp, Package, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from "recharts";
+import * as XLSX from "xlsx";
+import "./style.css";
+
+countries.registerLocale(en);
+const countryOptions = Object.entries(countries.getNames("en", {select:"official"}))
+  .map(([alpha2,name])=>({code:Number(countries.getNumericCode(alpha2)),name}))
+  .filter(c=>Number.isFinite(c.code))
+  .sort((a,b)=>a.name.localeCompare(b.name));
+const fmt = (n) => new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n || 0);
+const money = (n) => new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",notation:"compact",maximumFractionDigits:2}).format(n || 0);
+const compact = (n) => new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:2}).format(n || 0);
+
+function App(){
+  const [hsCode,setHsCode] = useState("850440");
+  const [countryCode,setCountryCode] = useState("356");
+  const [startYear,setStartYear] = useState("2021");
+  const [endYear,setEndYear] = useState("2025");
+  const [loading,setLoading] = useState(false);
+  const [error,setError] = useState("");
+  const [data,setData] = useState(null);
+  const [tab,setTab] = useState("overview");
+  const country = countryOptions.find(c=>String(c.code)===countryCode);
+
+  async function submit(e){
+    e?.preventDefault();
+    setError(""); setData(null); setLoading(true);
+    try{
+      const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:hsCode.trim(),startYear,endYear});
+      const response = await fetch(`/api/research?${q}`);
+      const body = await response.json();
+      if(!response.ok) throw new Error(body.error || "Research request failed.");
+      setData(body); setTab("overview");
+    }catch(err){setError(err.message || "Unable to retrieve data.");}
+    finally{setLoading(false);}
+  }
+
+  const totals = useMemo(()=>{
+    if(!data) return [];
+    const map = new Map();
+    for(const r of data.totals){
+      const k=`${r.year}-${r.flow}`;
+      const item=map.get(k)||{year:r.year,flow:r.flow,value:0,quantity:0,weight:0,hasQuantity:false,hasWeight:false};
+      item.value += r.tradeValue;
+      if(r.quantity!==null){item.quantity+=r.quantity;item.hasQuantity=true;}
+      if(r.netWeight!==null){item.weight+=r.netWeight;item.hasWeight=true;}
+      map.set(k,item);
+    }
+    return [...map.values()];
+  },[data]);
+  const chartData = useMemo(()=>{
+    const years=[...new Set(totals.map(x=>x.year))].sort();
+    return years.map(year=>({
+      year:String(year),
+      Imports:totals.filter(x=>x.year===year && x.flow==="M").reduce((s,x)=>s+x.value,0),
+      Exports:totals.filter(x=>x.year===year && x.flow==="X").reduce((s,x)=>s+x.value,0)
+    }));
+  },[totals]);
+  const totalFor=(flow)=>totals.filter(x=>x.flow===flow).reduce((s,x)=>s+x.value,0);
+  const importPartners=data?.partners.filter(x=>x.flow==="M").sort((a,b)=>b.tradeValue-a.tradeValue) || [];
+  const exportPartners=data?.partners.filter(x=>x.flow==="X").sort((a,b)=>b.tradeValue-a.tradeValue) || [];
+  const topImports=importPartners.slice(0,10), topExports=exportPartners.slice(0,10);
+
+  function exportExcel(){
+    if(!data)return;
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(totals.map(x=>({Year:x.year,Flow:x.flow==="M"?"Import":"Export","Trade value USD":x.value,"Quantity":x.hasQuantity?x.quantity:"","Net weight":x.hasWeight?x.weight:""}))),"Annual Summary");
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(data.partners.map(x=>({Year:x.year,Flow:x.flow==="M"?"Import":"Export",Partner:x.partner,"Trade value USD":x.tradeValue,Quantity:x.quantity??"", "Net weight":x.netWeight??""}))),"Partner Details");
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet([{HSCode:data.hsCode,Country:data.reporterName,StartYear:data.startYear,EndYear:data.endYear,Source:data.source,RetrievedAt:data.retrievedAt}]),"Metadata");
+    XLSX.writeFile(wb,`HSN-${data.hsCode}-${data.reporterName}-trade-data.xlsx`);
+  }
+  function exportCsv(){
+    if(!data)return;
+    const rows=[["Year","Flow","Partner","Trade value USD","Quantity","Net weight"],...data.partners.map(x=>[x.year,x.flow==="M"?"Import":"Export",x.partner,x.tradeValue,x.quantity??"",x.netWeight??""])];
+    const csv=rows.map(r=>r.map(v=>`"${String(v??"").replaceAll('"','""')}"`).join(",")).join("\n");
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download=`HSN-${data.hsCode}-partner-data.csv`;a.click();URL.revokeObjectURL(a.href);
+  }
+
+  return <div className="app-shell">
+    <header className="topbar"><a className="brand" href="#"><span className="brand-mark"><Package size={21}/></span><span>HSN <b>Shipment Scout</b></span></a><div className="top-meta"><span className="live-dot"/> Official trade data research <span className="top-divider"/> <span>UN Comtrade</span></div></header>
+    <main className="main">
+      <section className="hero"><div className="eyebrow"><Globe2 size={14}/> GLOBAL TRADE INTELLIGENCE</div><h1>Explore import & export data.</h1><p>Search international merchandise trade statistics by HS code and reporting country, using official UN Comtrade data.</p></section>
+      <section className="search-card">
+        <div className="search-heading"><div><h2>Start your research</h2><p>Enter a product code and select the reporting country.</p></div><span className="secure-label"><Database size={14}/> Live source connection</span></div>
+        <form onSubmit={submit} className="search-form">
+          <label>HS code<input value={hsCode} onChange={e=>setHsCode(e.target.value.replace(/\D/g,"").slice(0,6))} minLength="4" maxLength="6" required placeholder="e.g. 850440"/><small>Enter a 4–6 digit HS code.</small></label>
+          <label>Reporting country<select value={countryCode} onChange={e=>setCountryCode(e.target.value)}>{countryOptions.map(c=><option key={c.code} value={c.code}>{c.name}</option>)}</select><small>Country whose trade flows are being reported.</small></label>
+          <label>From year<select value={startYear} onChange={e=>setStartYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>
+          <label>To year<select value={endYear} onChange={e=>setEndYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>
+          <button className="submit-btn" type="submit" disabled={loading}>{loading?<><RefreshCw className="spin" size={17}/> Researching...</>:<><Search size={17}/> Submit research</>}</button>
+        </form>
+        {error&&<div className="error"><AlertTriangle size={17}/><span>{error}</span></div>}
+        {loading&&<div className="loading-note"><span className="loader"/> Connecting to UN Comtrade, retrieving import and export records, and preparing the results...</div>}
+      </section>
+
+      {!data&&!loading&&<section className="how-grid"><div><span className="step">01</span><h3>Submit your search</h3><p>Choose an HS code, reporting country and period.</p></div><div><span className="step">02</span><h3>Retrieve official data</h3><p>Query import and export records from UN Comtrade.</p></div><div><span className="step">03</span><h3>Review the results</h3><p>Compare trade values, quantities and partner markets.</p></div></section>}
+
+      {data&&<section className="results">
+        <div className="result-head"><div><div className="eyebrow"><CheckCircle2 size={14}/> RESEARCH COMPLETE</div><h2>{data.reporterName} <span>·</span> HS {data.hsCode}</h2><p>Annual trade statistics · {data.startYear}–{data.endYear} · Retrieved {new Date(data.retrievedAt).toLocaleString()}</p></div><div className="export-actions"><button onClick={exportExcel} className="outline-btn"><FileSpreadsheet size={16}/> Excel</button><button onClick={exportCsv} className="outline-btn"><ArrowDownToLine size={16}/> CSV</button></div></div>
+        <div className="notice"><AlertTriangle size={16}/><span>UN Comtrade public preview is limited to 500 records per request. Partner details may be incomplete. Missing values are not estimated.</span></div>
+        <div className="metric-grid">
+          <Metric label="Total imports · selected years" value={money(totalFor("M"))} sub="Reported trade value, USD" icon={<ArrowDownToLine/>}/>
+          <Metric label="Total exports · selected years" value={money(totalFor("X"))} sub="Reported trade value, USD" icon={<TrendingUp/>}/>
+          <Metric label="Trade balance" value={money(totalFor("X")-totalFor("M"))} sub="Exports minus imports, USD" icon={<Globe2/>}/>
+        </div>
+        <div className="tabs"><button className={tab==="overview"?"active":""} onClick={()=>setTab("overview")}>Overview</button><button className={tab==="imports"?"active":""} onClick={()=>setTab("imports")}>Import partners</button><button className={tab==="exports"?"active":""} onClick={()=>setTab("exports")}>Export partners</button><button className={tab==="sources"?"active":""} onClick={()=>setTab("sources")}>Sources & methodology</button></div>
+        {tab==="overview"&&<div className="panel-grid"><div className="panel chart-panel"><div className="panel-title"><div><h3>Annual trade value</h3><p>Imports versus exports · USD</p></div></div>{chartData.length?<ResponsiveContainer width="100%" height={300}><BarChart data={chartData} margin={{top:12,right:10,left:8,bottom:4}}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="year"/><YAxis tickFormatter={compact} width={65}/><Tooltip formatter={v=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(v)}/><Legend/><Bar dataKey="Imports" fill="#2e7dcb" radius={[5,5,0,0]}/><Bar dataKey="Exports" fill="#21a58b" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer>:<Empty text="No annual trade data returned for this selection."/>}</div><div className="panel"><div className="panel-title"><div><h3>Annual summary</h3><p>As reported by UN Comtrade</p></div></div><div className="table-wrap"><table><thead><tr><th>Year</th><th>Imports</th><th>Exports</th></tr></thead><tbody>{chartData.map(r=><tr key={r.year}><td>{r.year}</td><td>{money(r.Imports)}</td><td>{money(r.Exports)}</td></tr>)}</tbody></table></div></div></div>}
+        {tab==="imports"&&<PartnerTable rows={topImports} label="Top import partner markets"/>}
+        {tab==="exports"&&<PartnerTable rows={topExports} label="Top export destination markets"/>}
+        {tab==="sources"&&<div className="panel methodology"><h3>Sources & methodology</h3><p><b>Primary source:</b> UN Comtrade public preview API, annual merchandise trade statistics, HS classification.</p><p><b>Reporter:</b> {data.reporterName}. <b>Product:</b> HS {data.hsCode}. <b>Period:</b> {data.startYear}–{data.endYear}.</p><p><b>Flows:</b> Imports (M) and exports (X). Trade value is the reported primary value in USD. Quantity and net weight are displayed only when supplied by the source.</p><p><b>Important:</b> This is aggregated country-level trade data, not individual customs declarations or shipment-level buyer/supplier records. Partner detail is subject to the 500-row public preview cap.</p><div className="source-links">{data.sourceUrls.map((u,i)=><a key={i} href={u} target="_blank" rel="noreferrer">Open source API request <ExternalLink size={13}/></a>)}</div></div>}
+        <div className="footnote">Source: UN Comtrade · Retrieved {new Date(data.retrievedAt).toISOString()} · No missing data has been estimated.</div>
+      </section>}
+    </main>
+    <footer><span>HSN Shipment Scout</span><span>Trade statistics sourced from UN Comtrade · <a href="https://comtrade.un.org/en/api-docs" target="_blank" rel="noreferrer">API documentation <ExternalLink size={12}/></a></span></footer>
+  </div>;
+}
+function Metric({label,value,sub,icon}){return <div className="metric"><div className="metric-top"><span>{label}</span><span className="metric-icon">{icon}</span></div><strong>{value}</strong><small>{sub}</small></div>}
+function PartnerTable({rows,label}){return <div className="panel"><div className="panel-title"><div><h3>{label}</h3><p>Ranked by reported trade value across selected years</p></div></div>{rows.length?<div className="table-wrap"><table><thead><tr><th>Rank</th><th>Partner country</th><th>Year</th><th>Trade value (USD)</th><th>Quantity</th><th>Net weight</th></tr></thead><tbody>{rows.map((r,i)=><tr key={`${r.year}-${r.partnerCode}-${i}`}><td>{i+1}</td><td className="country-cell">{r.partner}</td><td>{r.year}</td><td>{fmt(r.tradeValue)}</td><td>{r.quantity==null?"—":fmt(r.quantity)}</td><td>{r.netWeight==null?"—":fmt(r.netWeight)}</td></tr>)}</tbody></table></div>:<Empty text="No partner-level records were returned for this selection."/>}</div>}
+function Empty({text}){return <div className="empty">{text}</div>}
+createRoot(document.getElementById("root")).render(<App/>);

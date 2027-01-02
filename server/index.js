@@ -233,6 +233,7 @@ async function censusFetchMonth(flow, code, period) {
     ? "CTY_CODE,CTY_NAME,I_COMMODITY,I_COMMODITY_LDESC,GEN_VAL_MO"
     : "CTY_CODE,CTY_NAME,E_COMMODITY,E_COMMODITY_LDESC,ALL_VAL_MO");
   url.searchParams.set("time", period);
+  url.searchParams.set("SUMMARY_LVL", "DET");
   url.searchParams.set(isImport ? "I_COMMODITY" : "E_COMMODITY", code);
   url.searchParams.set("key", CENSUS_API_KEY);
 

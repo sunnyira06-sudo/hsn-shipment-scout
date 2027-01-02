@@ -179,7 +179,7 @@ app.get("/api/research", async (req, res) => {
       partnerCode: r.partnerCode,
       partner: r.partnerDesc || (Number(r.partnerCode) === 0 ? "World" : partnerNames.get(Number(r.partnerCode)) || "Unmapped partner (" + r.partnerCode + ")"),
       hsCode: r.cmdCode,
-      product: r.cmdDesc || \`HS \${r.cmdCode}\`,
+      product: r.cmdDesc || `HS ${r.cmdCode}`,
       tradeValue: Number(r.primaryValue) || 0,
       netWeight: r.netWgt == null ? null : Number(r.netWgt),
       quantity: r.qty == null ? null : Number(r.qty),

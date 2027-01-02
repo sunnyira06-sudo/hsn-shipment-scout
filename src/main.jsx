@@ -43,7 +43,9 @@ function App(){
       const resolvedCode=codeMatch?codeMatch[0]:hsCode.trim();
       if(!/^\d{4}(?:\d{2}){0,2}$/.test(resolvedCode))throw new Error("Enter a 4-, 6- or 8-digit HS code, or choose a product suggestion.");
       const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:resolvedCode,startYear,endYear});
-      const response = await fetch(`/api/research?${q}`);
+      const apiPath = countryCode === "840" ? "/api/census-research" : "/api/research";
+      if(countryCode === "840" && resolvedCode.length === 8) throw new Error("US Census supports 4- or 6-digit HS codes in this search. Please use the 6-digit HS code.");
+      const response = await fetch(`${apiPath}?${q}`);
       const body = await response.json();
       if(!response.ok) throw new Error(body.error || "Research request failed.");
       setData(body); setTab("overview");
@@ -93,9 +95,9 @@ function App(){
   }
 
   return <div className="app-shell">
-    <header className="topbar"><a className="brand" href="#"><span className="brand-mark"><Package size={21}/></span><span>HSN <b>Shipment Scout</b></span></a><div className="top-meta"><span className="live-dot"/> Official trade data research <span className="top-divider"/> <span>UN Comtrade</span></div></header>
+    <header className="topbar"><a className="brand" href="#"><span className="brand-mark"><Package size={21}/></span><span>HSN <b>Shipment Scout</b></span></a><div className="top-meta"><span className="live-dot"/> Official trade data research <span className="top-divider"/> <span>UN Comtrade + US Census</span></div></header>
     <main className="main">
-      <section className="hero"><div className="eyebrow"><Globe2 size={14}/> GLOBAL TRADE INTELLIGENCE</div><h1>Explore import & export data.</h1><p>Search international merchandise trade statistics by HS code and reporting country, using official UN Comtrade data.</p></section>
+      <section className="hero"><div className="eyebrow"><Globe2 size={14}/> GLOBAL TRADE INTELLIGENCE</div><h1>Explore import & export data.</h1><p>Search international merchandise trade statistics by HS code and reporting country, using UN Comtrade and the US Census Bureau where available.</p></section>
       <section className="search-card">
         <div className="search-heading"><div><h2>Start your research</h2><p>Enter a product code and select the reporting country.</p></div><span className="secure-label"><Database size={14}/> Live source connection</span></div>
         <form onSubmit={submit} className="search-form">
@@ -106,14 +108,14 @@ function App(){
           <button className="submit-btn" type="submit" disabled={loading}>{loading?<><RefreshCw className="spin" size={17}/> Researching...</>:<><Search size={17}/> Submit research</>}</button>
         </form>
         {error&&<div className="error"><AlertTriangle size={17}/><span>{error}</span></div>}
-        {loading&&<div className="loading-note"><span className="loader"/> Connecting to UN Comtrade, retrieving import and export records, and preparing the results...</div>}
+        {loading&&<div className="loading-note"><span className="loader"/> Connecting to the selected official trade-data source, retrieving import and export records, and preparing the results...</div>}
       </section>
 
       {!data&&!loading&&<section className="how-grid"><div><span className="step">01</span><h3>Submit your search</h3><p>Search a product name or HS code, reporting country and period.</p></div><div><span className="step">02</span><h3>Retrieve official data</h3><p>Query import and export records from UN Comtrade.</p></div><div><span className="step">03</span><h3>Review the results</h3><p>Compare trade values, quantities and partner markets.</p></div></section>}
 
       {data&&<section className="results">
         <div className="result-head"><div><div className="eyebrow"><CheckCircle2 size={14}/> RESEARCH COMPLETE</div><h2>{data.reporterName} <span>·</span> HS {data.hsCode}</h2><p>Annual trade statistics · {data.startYear}–{data.endYear} · Retrieved {new Date(data.retrievedAt).toLocaleString()}</p></div><div className="export-actions"><button onClick={exportExcel} className="outline-btn"><FileSpreadsheet size={16}/> Excel</button><button onClick={exportCsv} className="outline-btn"><ArrowDownToLine size={16}/> CSV</button></div></div>
-        <div className="notice"><AlertTriangle size={16}/><span>UN Comtrade public preview is limited to 500 records per request. Partner details may be incomplete. Missing values are not estimated.</span></div>
+        <div className="notice"><AlertTriangle size={16}/><span>{data.source.includes("Census") ? "US Census data covers US-reported trade only. Monthly values are aggregated into annual totals; quantities and net weights are not included in this integration." : "UN Comtrade public preview is limited to 500 records per request. Partner details may be incomplete. Missing values are not estimated."}</span></div>
         <div className="metric-grid">
           <Metric label="Total imports · selected years" value={money(totalFor("M"))} sub="Reported trade value, USD" icon={<ArrowDownToLine/>}/>
           <Metric label="Total exports · selected years" value={money(totalFor("X"))} sub="Reported trade value, USD" icon={<TrendingUp/>}/>
@@ -123,8 +125,8 @@ function App(){
         {tab==="overview"&&<div className="panel-grid"><div className="panel chart-panel"><div className="panel-title"><div><h3>Annual trade value</h3><p>Imports versus exports · USD</p></div></div>{chartData.length?<ResponsiveContainer width="100%" height={300}><BarChart data={chartData} margin={{top:12,right:10,left:8,bottom:4}}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="year"/><YAxis tickFormatter={compact} width={65}/><Tooltip formatter={v=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(v)}/><Legend/><Bar dataKey="Imports" fill="#2e7dcb" radius={[5,5,0,0]}/><Bar dataKey="Exports" fill="#21a58b" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer>:<Empty text="No annual trade data returned for this selection."/>}</div><div className="panel"><div className="panel-title"><div><h3>Annual summary</h3><p>As reported by UN Comtrade</p></div></div><div className="table-wrap"><table><thead><tr><th>Year</th><th>Imports</th><th>Exports</th></tr></thead><tbody>{chartData.map(r=><tr key={r.year}><td>{r.year}</td><td>{money(r.Imports)}</td><td>{money(r.Exports)}</td></tr>)}</tbody></table></div></div></div>}
         {tab==="imports"&&<PartnerTable rows={topImports} label="Top import partner markets"/>}
         {tab==="exports"&&<PartnerTable rows={topExports} label="Top export destination markets"/>}
-        {tab==="sources"&&<div className="panel methodology"><h3>Sources & methodology</h3><p><b>Primary source:</b> UN Comtrade public preview API, annual merchandise trade statistics, HS classification.</p><p><b>Reporter:</b> {data.reporterName}. <b>Product:</b> HS {data.hsCode}. <b>Period:</b> {data.startYear}–{data.endYear}.</p><p><b>Flows:</b> Imports (M) and exports (X). Trade value is the reported primary value in USD. Quantity and net weight are displayed only when supplied by the source.</p><p><b>Important:</b> This is aggregated country-level trade data, not individual customs declarations or shipment-level buyer/supplier records. Partner detail is subject to the 500-row public preview cap.</p><div className="source-links">{data.sourceUrls.map((u,i)=><a key={i} href={u} target="_blank" rel="noreferrer">Open source API request <ExternalLink size={13}/></a>)}</div></div>}
-        <div className="footnote">Source: UN Comtrade · Retrieved {new Date(data.retrievedAt).toISOString()} · No missing data has been estimated.</div>
+        {tab==="sources"&&<div className="panel methodology"><h3>Sources & methodology</h3><p><b>Primary source:</b> {data.source}, official merchandise trade statistics, HS classification.</p><p><b>Reporter:</b> {data.reporterName}. <b>Product:</b> HS {data.hsCode}. <b>Period:</b> {data.startYear}–{data.endYear}.</p><p><b>Flows:</b> Imports (M) and exports (X). Trade value is the reported primary value in USD. Quantity and net weight are displayed only when supplied by the source.</p><p><b>Important:</b> This is aggregated country-level trade data, not individual customs declarations or shipment-level buyer/supplier records. {data.source.includes("Census") ? "Census data represents the United States as reporter and is available at 4- and 6-digit HS levels in this integration." : "Partner detail is subject to the 500-row public preview cap."}</p><div className="source-links">{data.sourceUrls.map((u,i)=><a key={i} href={u} target="_blank" rel="noreferrer">Open source API request <ExternalLink size={13}/></a>)}</div></div>}
+        <div className="footnote">Source: {data.source} · Retrieved {new Date(data.retrievedAt).toISOString()} · No missing data has been estimated.</div>
       </section>}
     </main>
     <footer><span>HSN Shipment Scout</span><span>Trade statistics sourced from UN Comtrade · <a href="https://comtrade.un.org/en/api-docs" target="_blank" rel="noreferrer">API documentation <ExternalLink size={12}/></a></span></footer>

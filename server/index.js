@@ -23,8 +23,9 @@ async function getComtradePartnerNames() {
     const response = await fetch("https://comtradeapi.un.org/files/v1/app/reference/partnerAreas.json");
     if (!response.ok) throw new Error("Unable to load UN Comtrade partner reference (HTTP " + response.status + ").");
     const body = await response.json();
+    const items = Array.isArray(body) ? body : (body.results || []);
     const byCode = new Map();
-    for (const item of (body.results || [])) {
+    for (const item of items) {
       const code = Number(item.PartnerCode ?? item.id);
       const name = String(item.PartnerDesc || item.text || "").trim();
       if (Number.isFinite(code) && name) byCode.set(code, name);

@@ -15,9 +15,14 @@ const countryOptions = Object.entries(countries.getNames("en", {select:"official
 const fmt = (n) => new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n || 0);
 const money = (n) => new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",notation:"compact",maximumFractionDigits:2}).format(n || 0);
 const compact = (n) => new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:2}).format(n || 0);
+const productCatalog = [
+["Leather handbags","420221"],["Travel bags and suitcases","420211"],["Sports bags","420292"],["Cotton T-shirts","610910"],["Men's woven shirts","620520"],["Women's woven blouses","620640"],["Leather footwear","640399"],["Sports footwear","640411"],["Laptops and portable computers","847130"],["Mobile phones","851713"],["Computer parts","847330"],["Electrical transformers","850440"],["Lithium-ion batteries","850760"],["Passenger motor cars","870323"],["Motor vehicle parts","870899"],["Car tyres","401110"],["Medicaments","300490"],["Human vaccines","300241"],["Beauty and skincare preparations","330499"],["Perfumes","330300"],["Plastic packaging articles","392390"],["Polyethylene polymers","390120"],["Paperboard cartons","481910"],["Coffee","090111"],["Tea","090240"],["Rice","100630"],["Wheat","100199"],["Refined sugar","170199"],["Furniture","940360"],["Solar photovoltaic cells","854143"]
+];
 
 function App(){
   const [hsCode,setHsCode] = useState("850440");
+  const [productQuery,setProductQuery] = useState("850440");
+  const [showProductMatches,setShowProductMatches] = useState(false);
   const [countryCode,setCountryCode] = useState("356");
   const [startYear,setStartYear] = useState("2021");
   const [endYear,setEndYear] = useState("2025");
@@ -26,12 +31,18 @@ function App(){
   const [data,setData] = useState(null);
   const [tab,setTab] = useState("overview");
   const country = countryOptions.find(c=>String(c.code)===countryCode);
+  const productMatches = useMemo(()=>{const q=productQuery.trim().toLowerCase();if(!q||/^\\d+$/.test(q))return [];return productCatalog.filter(([name,code])=>name.toLowerCase().includes(q)||code.includes(q)).slice(0,8);},[productQuery]);
+  function chooseProduct(name,code){setHsCode(code);setProductQuery(name+" ("+code+")");setShowProductMatches(false);}
 
   async function submit(e){
     e?.preventDefault();
     setError(""); setData(null); setLoading(true);
     try{
-      const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:hsCode.trim(),startYear,endYear});
+      const typedCode=productQuery.trim();
+      const codeMatch=typedCode.match(/\\b\\d{4}(?:\\d{2}){0,2}\\b/);
+      const resolvedCode=codeMatch?codeMatch[0]:hsCode.trim();
+      if(!/^\\d{4}(?:\\d{2}){0,2}$/.test(resolvedCode))throw new Error("Enter a 4-, 6- or 8-digit HS code, or choose a product suggestion.");
+      const q = new URLSearchParams({reporterCode:countryCode,reporterName:country?.name || "",hsCode:resolvedCode,startYear,endYear});
       const response = await fetch(`/api/research?${q}`);
       const body = await response.json();
       if(!response.ok) throw new Error(body.error || "Research request failed.");
@@ -88,7 +99,7 @@ function App(){
       <section className="search-card">
         <div className="search-heading"><div><h2>Start your research</h2><p>Enter a product code and select the reporting country.</p></div><span className="secure-label"><Database size={14}/> Live source connection</span></div>
         <form onSubmit={submit} className="search-form">
-          <label>HS code<input value={hsCode} onChange={e=>setHsCode(e.target.value.replace(/\D/g,"").slice(0,6))} minLength="4" maxLength="6" required placeholder="e.g. 850440"/><small>Enter a 4–6 digit HS code.</small></label>
+          <label>Product name or HS code<div className="product-search-wrap"><input value={productQuery} onFocus={()=>setShowProductMatches(true)} onChange={e=>{setProductQuery(e.target.value);setHsCode(e.target.value.replace(/\\D/g,""));setShowProductMatches(true);}} required placeholder="e.g. leather handbags or 420221" autoComplete="off"/>{showProductMatches&&productMatches.length>0&&<div className="product-suggestions">{productMatches.map(([name,code])=><button type="button" key={name} onClick={()=>chooseProduct(name,code)}><span>{name}</span><b>{code}</b></button>)}</div>}</div><small>Search by product name or enter a 4-, 6- or 8-digit HS code.</small></label>
           <label>Reporting country<select value={countryCode} onChange={e=>setCountryCode(e.target.value)}>{countryOptions.map(c=><option key={c.code} value={c.code}>{c.name}</option>)}</select><small>Country whose trade flows are being reported.</small></label>
           <label>From year<select value={startYear} onChange={e=>setStartYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>
           <label>To year<select value={endYear} onChange={e=>setEndYear(e.target.value)}>{Array.from({length:25},(_,i)=>2025-i).map(y=><option key={y}>{y}</option>)}</select></label>
@@ -98,7 +109,7 @@ function App(){
         {loading&&<div className="loading-note"><span className="loader"/> Connecting to UN Comtrade, retrieving import and export records, and preparing the results...</div>}
       </section>
 
-      {!data&&!loading&&<section className="how-grid"><div><span className="step">01</span><h3>Submit your search</h3><p>Choose an HS code, reporting country and period.</p></div><div><span className="step">02</span><h3>Retrieve official data</h3><p>Query import and export records from UN Comtrade.</p></div><div><span className="step">03</span><h3>Review the results</h3><p>Compare trade values, quantities and partner markets.</p></div></section>}
+      {!data&&!loading&&<section className="how-grid"><div><span className="step">01</span><h3>Submit your search</h3><p>Search a product name or HS code, reporting country and period.</p></div><div><span className="step">02</span><h3>Retrieve official data</h3><p>Query import and export records from UN Comtrade.</p></div><div><span className="step">03</span><h3>Review the results</h3><p>Compare trade values, quantities and partner markets.</p></div></section>}
 
       {data&&<section className="results">
         <div className="result-head"><div><div className="eyebrow"><CheckCircle2 size={14}/> RESEARCH COMPLETE</div><h2>{data.reporterName} <span>·</span> HS {data.hsCode}</h2><p>Annual trade statistics · {data.startYear}–{data.endYear} · Retrieved {new Date(data.retrievedAt).toLocaleString()}</p></div><div className="export-actions"><button onClick={exportExcel} className="outline-btn"><FileSpreadsheet size={16}/> Excel</button><button onClick={exportCsv} className="outline-btn"><ArrowDownToLine size={16}/> CSV</button></div></div>

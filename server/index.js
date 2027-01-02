@@ -196,8 +196,8 @@ app.get("/api/census-check", async (req, res) => {
     const isImport = flow === "imports";
     const url = new URL(`https://api.census.gov/data/timeseries/intltrade/${flow}/hs`);
     url.searchParams.set("get", isImport
-      ? "I_COMMODITY,I_COMMODITY_LDESC,CTY_CODE,CTY_NAME,GEN_VAL_MO,time"
-      : "E_COMMODITY,E_COMMODITY_LDESC,CTY_CODE,CTY_NAME,ALL_VAL_MO,time");
+      ? "I_COMMODITY,I_COMMODITY_LDESC,CTY_CODE,CTY_NAME,GEN_VAL_MO"
+      : "E_COMMODITY,E_COMMODITY_LDESC,CTY_CODE,CTY_NAME,ALL_VAL_MO");
     url.searchParams.set("time", `${year}-01`);
     url.searchParams.set(isImport ? "I_COMMODITY" : "E_COMMODITY", code);
     url.searchParams.set("key", CENSUS_API_KEY);

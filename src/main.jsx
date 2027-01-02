@@ -5,6 +5,9 @@ import en from "i18n-iso-countries/langs/en.json";
 import { Search, Globe2, ArrowDownToLine, FileSpreadsheet, FileText, ExternalLink, RefreshCw, Database, TrendingUp, Package, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from "recharts";
 import * as XLSX from "xlsx";
+import { geoNaturalEarth1, geoPath, geoCentroid, geoInterpolate } from "d3-geo";
+import { feature } from "topojson-client";
+import world from "world-atlas/countries-110m.json";
 import "./style.css";
 
 countries.registerLocale(en);
@@ -108,7 +111,7 @@ function App(){
           <button className="submit-btn" type="submit" disabled={loading}>{loading?<><RefreshCw className="spin" size={17}/> Researching...</>:<><Search size={17}/> Submit research</>}</button>
         </form>
         {error&&<div className="error"><AlertTriangle size={17}/><span>{error}</span></div>}
-        {loading&&<GlobalFetchAnimation country={country?.name || "Selected country"}/>}
+        {loading&&<GlobalFetchAnimation country={country?.name || "Selected country"} countryCode={countryCode}/>}
       </section>
 
       {!data&&!loading&&<section className="how-grid"><div><span className="step">01</span><h3>Submit your search</h3><p>Search a product name or HS code, reporting country and period.</p></div><div><span className="step">02</span><h3>Retrieve official data</h3><p>Query import and export records from UN Comtrade.</p></div><div><span className="step">03</span><h3>Review the results</h3><p>Compare trade values, quantities and partner markets.</p></div></section>}
@@ -133,31 +136,32 @@ function App(){
   </div>;
 }
 
-function GlobalFetchAnimation({country}){
-  const origins={"India":[590,215],"United States":[205,160],"China":[665,170],"Japan":[735,175],"Germany":[470,125],"France":[450,140],"United Kingdom":[430,120],"Brazil":[300,300],"Australia":[755,335],"Canada":[220,95],"Mexico":[220,225],"South Korea":[700,180],"Singapore":[640,250],"United Arab Emirates":[550,205],"South Africa":[485,330],"Saudi Arabia":[535,215],"Italy":[480,160],"Spain":[430,165],"Netherlands":[460,120],"Indonesia":[675,270]};
-  const origin=origins[country]||[450,210];
-  const destinations=[[160,125],[280,90],[390,100],[470,145],[600,110],[740,155],[820,230],[710,315],[570,335],[390,300],[245,260],[100,220]];
+function GlobalFetchAnimation({country,countryCode}){
+  const worldFeatures=useMemo(()=>feature(world,world.objects.countries).features,[]);
+  const projection=useMemo(()=>geoNaturalEarth1().fitSize([900,420],{type:"FeatureCollection",features:worldFeatures}),[worldFeatures]);
+  const path=useMemo(()=>geoPath(projection),[projection]);
+  const originFeature=worldFeatures.find(f=>Number(f.id)===Number(countryCode));
+  const origin=originFeature?geoCentroid(originFeature):[78,22];
+  const destinations=[840,156,392,276,250,36,76,643,710,124,484,826].filter(code=>code!==Number(countryCode)).map(code=>worldFeatures.find(f=>Number(f.id)===code)).filter(Boolean);
+  const originPoint=projection(origin);
+  const routes=destinations.map((dest,i)=>{
+    const target=geoCentroid(dest), interpolate=geoInterpolate(origin,target);
+    const points=Array.from({length:25},(_,j)=>projection(interpolate(j/24))).filter(Boolean);
+    const d=points.map((p,j)=>(j?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
+    return {d,target:projection(target),key:String(dest.id||i),delay:i*.15};
+  });
   return <div className="global-fetch" role="status" aria-live="polite">
     <div className="global-fetch-head"><div><span className="fetch-live-dot"/> LIVE GLOBAL DATA ROUTING</div><span>CONNECTING · {country.toUpperCase()}</span></div>
     <svg className="world-graphic" viewBox="0 0 900 420" aria-hidden="true">
       <defs><linearGradient id="routeGlow" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#48d9ff"/><stop offset="100%" stopColor="#4385ff"/></linearGradient><radialGradient id="originGlow"><stop offset="0%" stopColor="#6af0ff" stopOpacity=".85"/><stop offset="100%" stopColor="#6af0ff" stopOpacity="0"/></radialGradient></defs>
-      <g className="map-land">
-        <path d="M75 95l38-28 58-8 35 18 42-3 34 24-10 24-31 8-13 28-30 12-8 31-27 18-12 44-23 7-18-32-22-13-13-36-30-15-7-31-26-18z"/>
-        <path d="M245 245l32 10 26 34-7 39-18 37-14 35-19-12-9-42-20-28 7-37z"/>
-        <path d="M405 93l32-20 45 4 23 18 40-6 42 13 20 26-18 20-34 1-18 22-30-3-13 22-30-8-15-25-30-8-16-24z"/>
-        <path d="M454 193l38-15 42 15 28 42-8 50-25 49-28 24-24-19-12-42-24-36 3-37z"/>
-        <path d="M585 105l45-24 71 7 48 27 53 8 22 32-22 22-45-4-26 20-40-8-23 18-36-18-26-29-35-10z"/>
-        <path d="M700 268l48-8 48 20 10 33-31 22-53-6-30-26z"/>
-        <path d="M360 75l18-10 20 8-4 18-21 6z"/>
-      </g>
-      <g className="route-lines">{destinations.map(([x,y],i)=><path key={i} className="route-path" style={{animationDelay:(i*.16)+"s"}} d={"M "+origin[0]+" "+origin[1]+" Q "+((origin[0]+x)/2)+" "+(Math.min(origin[1],y)-35-Math.abs(x-origin[0])*.08)+" "+x+" "+y}/>)}</g>
-      <g className="destination-points">{destinations.map(([x,y],i)=><circle key={i} cx={x} cy={y} r="3.2" style={{animationDelay:(i*.13)+"s"}}/>)}</g>
-      <circle className="origin-halo" cx={origin[0]} cy={origin[1]} r="34"/><circle className="origin-pulse" cx={origin[0]} cy={origin[1]} r="10"/><circle className="origin-core" cx={origin[0]} cy={origin[1]} r="5"/>
+      <g className="map-countries">{worldFeatures.map(f=><path key={f.id} d={path(f)||""} className={Number(f.id)===Number(countryCode)?"map-country selected-country":"map-country"}/>)}</g>
+      <g className="route-lines">{routes.map(r=><path key={r.key} className="route-path" style={{animationDelay:r.delay+"s"}} d={r.d}/>)}</g>
+      <g className="destination-points">{routes.map(r=><circle key={r.key} cx={r.target[0]} cy={r.target[1]} r="3.2" style={{animationDelay:r.delay+"s"}}/>)}</g>
+      {originPoint&&<><circle className="origin-halo" cx={originPoint[0]} cy={originPoint[1]} r="34"/><circle className="origin-pulse" cx={originPoint[0]} cy={originPoint[1]} r="10"/><circle className="origin-core" cx={originPoint[0]} cy={originPoint[1]} r="5"/></>}
     </svg>
     <div className="global-fetch-foot"><span><i/> Fetching import & export records</span><span>SYNCING WORLDWIDE SOURCES</span></div>
   </div>;
 }
-
 function Metric({label,value,sub,icon}){return <div className="metric"><div className="metric-top"><span>{label}</span><span className="metric-icon">{icon}</span></div><strong>{value}</strong><small>{sub}</small></div>}
 function PartnerTable({rows,label}){return <div className="panel"><div className="panel-title"><div><h3>{label}</h3><p>All available partner-country records, ranked by reported trade value. No top-10 limit.</p></div></div>{rows.length?<div className="table-wrap"><table><thead><tr><th>Rank</th><th>Partner country</th><th>Year</th><th>Trade value (USD)</th><th>Quantity</th><th>Net weight</th></tr></thead><tbody>{rows.map((r,i)=><tr key={`${r.year}-${r.partnerCode}-${i}`}><td>{i+1}</td><td className="country-cell">{r.partner}</td><td>{r.year}</td><td>{fmt(r.tradeValue)}</td><td>{r.quantity==null?"—":fmt(r.quantity)}</td><td>{r.netWeight==null?"—":fmt(r.netWeight)}</td></tr>)}</tbody></table></div>:<Empty text="No partner-level records were returned for this selection."/>}</div>}
 function Empty({text}){return <div className="empty">{text}</div>}

@@ -14,6 +14,26 @@ const MIN_REQUEST_GAP_MS = 1100;
 const MAX_RETRIES = 4;
 const cache = new Map();
 const inFlight = new Map();
+let reporterReferenceCache = { fetchedAt: 0, byIso3: new Map() };
+
+async function getComtradeReporterCode(iso3) {
+  const now = Date.now();
+  if (now - reporterReferenceCache.fetchedAt > 24 * 60 * 60 * 1000 || reporterReferenceCache.byIso3.size === 0) {
+    const response = await fetch("https://comtradeapi.un.org/files/v1/app/reference/Reporters.json");
+    if (!response.ok) throw new Error(`Unable to load UN Comtrade reporter reference (HTTP ${response.status}).`);
+    const body = await response.json();
+    const byIso3 = new Map();
+    for (const item of (body.results || [])) {
+      if (item.isGroup || item.entryExpiredDate) continue;
+      const key = String(item.reporterCodeIsoAlpha3 || "").trim().toUpperCase();
+      if (key) byIso3.set(key, Number(item.reporterCode));
+    }
+    reporterReferenceCache = { fetchedAt: now, byIso3 };
+  }
+  const code = reporterReferenceCache.byIso3.get(String(iso3).trim().toUpperCase());
+  if (!code) throw new Error(`UN Comtrade reporter code was not found for country ISO code ${iso3}.`);
+  return code;
+}
 let lastUpstreamRequestAt = 0;
 let requestQueue = Promise.resolve();
 
@@ -75,13 +95,19 @@ function saveCache(key, value) {
 }
 
 app.get("/api/research", async (req, res) => {
-  const { reporterCode, reporterName, hsCode, startYear, endYear } = req.query;
+  const { reporterCode, reporterName, reporterISO, hsCode, startYear, endYear } = req.query;
   const code = String(hsCode || "");
   if (!/^\d{4}(?:\d{2}){0,2}$/.test(code)) {
     return res.status(400).json({ error: "Enter a valid 4-, 6- or 8-digit HS code." });
   }
   if (!/^\d+$/.test(String(reporterCode || ""))) {
     return res.status(400).json({ error: "Select a valid reporting country." });
+  }
+  let resolvedReporterCode = String(reporterCode);
+  if (reporterISO) {
+    if (!/^[A-Za-z]{3}$/.test(String(reporterISO))) return res.status(400).json({ error: "Invalid reporter ISO-3 country code." });
+    try { resolvedReporterCode = String(await getComtradeReporterCode(reporterISO)); }
+    catch (error) { return res.status(502).json({ error: error.message }); }
   }
   if (code.length === 8 && !API_KEY) {
     return res.status(503).json({ error: "Eight-digit tariff-line searches require your UN Comtrade API key. Add it to Render as UN_COMTRADE_API_KEY, then redeploy." });
@@ -93,7 +119,7 @@ app.get("/api/research", async (req, res) => {
   }
 
   const periods = Array.from({ length: end - start + 1 }, (_, i) => start + i).join(",");
-  const cacheKey = [reporterCode, code, start, end, API_KEY ? "keyed" : "preview"].join("|");
+  const cacheKey = [resolvedReporterCode, code, start, end, API_KEY ? "keyed" : "preview"].join("|");
   const cached = getCached(cacheKey);
   if (cached) return res.json({ ...cached, cache: "hit" });
   if (inFlight.has(cacheKey)) {
@@ -108,7 +134,7 @@ app.get("/api/research", async (req, res) => {
       : "/public/v1/preview/C/A/HS";
     async function fetchFlow(flowCode, partnerCode) {
       const params = new URLSearchParams({
-        reporterCode: String(reporterCode),
+        reporterCode: resolvedReporterCode,
         period: periods,
         cmdCode: code,
         flowCode
@@ -146,7 +172,7 @@ app.get("/api/research", async (req, res) => {
       .sort((a, b) => b.tradeValue - a.tradeValue);
     const result = {
       reporterName,
-      reporterCode: Number(reporterCode),
+      reporterCode: Number(resolvedReporterCode),
       hsCode: code,
       startYear: start,
       endYear: end,

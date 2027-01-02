@@ -7,45 +7,127 @@ const PORT = process.env.PORT || 8787;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.use(express.json());
 
-const API = "https://comtradeapi.un.org/public/v1/preview/C/A/HS";
+const BASE = "https://comtradeapi.un.org";
+const API_KEY = process.env.UN_COMTRADE_API_KEY || "";
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const MIN_REQUEST_GAP_MS = 1100;
+const MAX_RETRIES = 4;
+const cache = new Map();
+const inFlight = new Map();
+let lastUpstreamRequestAt = 0;
+let requestQueue = Promise.resolve();
+
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function pacedFetch(url) {
+  const run = async () => {
+    const gap = MIN_REQUEST_GAP_MS - (Date.now() - lastUpstreamRequestAt);
+    if (gap > 0) await wait(gap);
+    let attempt = 0;
+    while (true) {
+      lastUpstreamRequestAt = Date.now();
+      const response = await fetch(url, {
+        headers: {
+          Accept: "application/json",
+          ...(API_KEY ? { "Ocp-Apim-Subscription-Key": API_KEY } : {})
+        }
+      });
+      if (response.status !== 429 || attempt >= MAX_RETRIES) {
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          const error = new Error(`UN Comtrade returned HTTP ${response.status}. ${detail.slice(0, 220)}`);
+          error.status = response.status;
+          throw error;
+        }
+        return response.json();
+      }
+      const retryHeader = Number(response.headers.get("Retry-After"));
+      const bodyText = await response.text().catch(() => "");
+      const bodyDelay = bodyText.match(/try again in (\d+(?:\.\d+)?) seconds?/i);
+      const delay = Number.isFinite(retryHeader) && retryHeader > 0
+        ? retryHeader * 1000
+        : bodyDelay ? Number(bodyDelay[1]) * 1000 : Math.min(1500 * (2 ** attempt), 12000);
+      attempt += 1;
+      await wait(delay + 250);
+    }
+  };
+  const task = requestQueue.then(run, run);
+  requestQueue = task.catch(() => {});
+  return task;
+}
+
+function getCached(key) {
+  const item = cache.get(key);
+  if (!item) return null;
+  if (Date.now() - item.createdAt > CACHE_TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return item.value;
+}
+
+function saveCache(key, value) {
+  if (cache.size >= 500) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
+  cache.set(key, { value, createdAt: Date.now() });
+}
 
 app.get("/api/research", async (req, res) => {
   const { reporterCode, reporterName, hsCode, startYear, endYear } = req.query;
-  if (!/^\d{4,6}$/.test(String(hsCode || ""))) {
-    return res.status(400).json({ error: "Enter a valid 4–6 digit HS code for this HS classification." });
+  const code = String(hsCode || "");
+  if (!/^\d{4}(?:\d{2}){0,2}$/.test(code)) {
+    return res.status(400).json({ error: "Enter a valid 4-, 6- or 8-digit HS code." });
   }
   if (!/^\d+$/.test(String(reporterCode || ""))) {
     return res.status(400).json({ error: "Select a valid reporting country." });
   }
+  if (code.length === 8 && !API_KEY) {
+    return res.status(503).json({ error: "Eight-digit tariff-line searches require your UN Comtrade API key. Add it to Render as UN_COMTRADE_API_KEY, then redeploy." });
+  }
   const start = Number(startYear), end = Number(endYear);
   const currentYear = new Date().getUTCFullYear();
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2000 || end > currentYear || start > end || end-start > 9) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2000 || end > currentYear || start > end || end - start > 9) {
     return res.status(400).json({ error: "Choose a valid period of up to 10 years." });
   }
-  const periods = Array.from({length:end-start+1}, (_,i)=>start+i).join(",");
-  const common = { reporterCode, period: periods, cmdCode: hsCode };
 
-  async function fetchFlow(flowCode, partnerCode) {
-    const params = new URLSearchParams({ ...common, flowCode });
-    if (partnerCode !== undefined) params.set("partnerCode", partnerCode);
-    const url = `${API}?${params.toString()}`;
-    const response = await fetch(url, { headers: { "Accept": "application/json" } });
-    if (!response.ok) {
-      const detail = await response.text().catch(()=> "");
-      throw new Error(`UN Comtrade returned HTTP ${response.status}. ${detail.slice(0,180)}`);
-    }
-    const body = await response.json();
-    return { rows: Array.isArray(body.data) ? body.data : [], count: body.count ?? 0, url };
+  const periods = Array.from({ length: end - start + 1 }, (_, i) => start + i).join(",");
+  const cacheKey = [reporterCode, code, start, end, API_KEY ? "keyed" : "preview"].join("|");
+  const cached = getCached(cacheKey);
+  if (cached) return res.json({ ...cached, cache: "hit" });
+  if (inFlight.has(cacheKey)) {
+    try { return res.json({ ...(await inFlight.get(cacheKey)), cache: "coalesced" }); }
+    catch (error) { return res.status(error.status || 502).json({ error: error.message }); }
   }
 
-  try {
-    // World-partner aggregate and partner detail are separate queries.
-    const [importsTotal, exportsTotal, importsPartners, exportsPartners] = await Promise.all([
-      fetchFlow("M", "0"), fetchFlow("X", "0"),
-      fetchFlow("M"), fetchFlow("X")
-    ]);
+  const job = (async () => {
+    const tariffline = code.length === 8;
+    const endpoint = API_KEY
+      ? (tariffline ? "/data/v1/getTariffline/C/A/HS" : "/data/v1/get/C/A/HS")
+      : "/public/v1/preview/C/A/HS";
+    async function fetchFlow(flowCode, partnerCode) {
+      const params = new URLSearchParams({
+        reporterCode: String(reporterCode),
+        period: periods,
+        cmdCode: code,
+        flowCode
+      });
+      if (partnerCode !== undefined) params.set("partnerCode", partnerCode);
+      if (API_KEY && tariffline) params.set("maxRecords", "100000");
+      const url = BASE + endpoint + "?" + params.toString();
+      const body = await pacedFetch(url);
+      return { rows: Array.isArray(body.data) ? body.data : [], count: body.count ?? 0, url };
+    }
+
+    // Keep the four upstream calls sequential to avoid bursts and 429 responses.
+    const importsTotal = await fetchFlow("M", "0");
+    const exportsTotal = await fetchFlow("X", "0");
+    const importsPartners = await fetchFlow("M");
+    const exportsPartners = await fetchFlow("X");
+
     const clean = (r) => ({
-      year: Number(String(r.period).slice(0,4)),
+      year: Number(String(r.period).slice(0, 4)),
       period: r.period,
       flow: r.flowCode,
       partnerCode: r.partnerCode,
@@ -61,28 +143,44 @@ app.get("/api/research", async (req, res) => {
     const totals = [...importsTotal.rows.map(clean), ...exportsTotal.rows.map(clean)];
     const partners = [...importsPartners.rows.map(clean), ...exportsPartners.rows.map(clean)]
       .filter(r => Number(r.partnerCode) !== 0 && Number.isFinite(r.tradeValue))
-      .sort((a,b)=>b.tradeValue-a.tradeValue);
-    const sourceUrls = [...new Set([importsTotal.url,exportsTotal.url,importsPartners.url,exportsPartners.url])];
-    res.json({
-      reporterName, reporterCode: Number(reporterCode), hsCode, startYear:start, endYear:end,
-      totals, partners,
-      source: "UN Comtrade public preview API",
-      sourceUrls,
+      .sort((a, b) => b.tradeValue - a.tradeValue);
+    const result = {
+      reporterName,
+      reporterCode: Number(reporterCode),
+      hsCode: code,
+      startYear: start,
+      endYear: end,
+      totals,
+      partners,
+      source: tariffline ? "UN Comtrade tariff-line API" : API_KEY ? "UN Comtrade authenticated API" : "UN Comtrade public preview API",
+      sourceUrls: [...new Set([importsTotal.url, exportsTotal.url, importsPartners.url, exportsPartners.url])],
       retrievedAt: new Date().toISOString(),
+      cache: "miss",
       limits: {
-        previewRowsPerCall: 500,
-        note: "The unauthenticated preview API is limited to 500 rows per request. Partner details may be incomplete for high-volume queries."
+        previewRowsPerCall: API_KEY ? null : 500,
+        note: API_KEY
+          ? (tariffline ? "Eight-digit results depend on whether the reporting country publishes tariff-line data at this level." : "Authenticated UN Comtrade trade data.")
+          : "Public preview is limited to 500 records per request. Add an API key in Render for authenticated access and tariff-line searches."
       }
-    });
+    };
+    saveCache(cacheKey, result);
+    return result;
+  })();
+
+  inFlight.set(cacheKey, job);
+  try {
+    res.json(await job);
   } catch (error) {
-    res.status(502).json({ error: error.message || "Unable to retrieve trade data from UN Comtrade." });
+    res.status(error.status || 502).json({ error: error.message || "Unable to retrieve data from UN Comtrade." });
+  } finally {
+    inFlight.delete(cacheKey);
   }
 });
 
-app.get("/api/health", (_req,res)=>res.json({ok:true}));
+app.get("/api/health", (_req, res) => res.json({ ok: true, apiKeyConfigured: Boolean(API_KEY) }));
 if (process.env.NODE_ENV === "production") {
   const dist = path.resolve(__dirname, "../dist");
   app.use(express.static(dist));
-  app.get("*", (_req,res)=>res.sendFile(path.join(dist,"index.html")));
+  app.get("*", (_req, res) => res.sendFile(path.join(dist, "index.html")));
 }
-app.listen(PORT, ()=>console.log(`HSN Shipment Scout server listening on ${PORT}`));
+app.listen(PORT, () => console.log(`HSN Shipment Scout server listening on ${PORT}`));

@@ -186,8 +186,8 @@ app.get("/api/census-check", async (req, res) => {
   }
   const code = String(req.query.hsCode || "850440");
   const year = String(req.query.year || "2025");
-  if (!/^\d{4}(?:\d{2}){0,2}$/.test(code) || code.length === 8) {
-    return res.status(400).json({ ok: false, error: "Census HS test supports 4- or 6-digit codes (and 10-digit US tariff codes), not 8-digit codes." });
+  if (!/^(?:\d{4}|\d{6}|\d{10})$/.test(code)) {
+    return res.status(400).json({ ok: false, error: "Invalid Census code received by server.", receivedCode: code, receivedLength: code.length, query: req.query });
   }
   if (!/^20\d{2}$/.test(year)) {
     return res.status(400).json({ ok: false, error: "Enter a four-digit year." });

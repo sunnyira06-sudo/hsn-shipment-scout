@@ -15,6 +15,24 @@ const MAX_RETRIES = 4;
 const cache = new Map();
 const inFlight = new Map();
 let reporterReferenceCache = { fetchedAt: 0, byIso3: new Map() };
+let partnerReferenceCache = { fetchedAt: 0, byCode: new Map() };
+
+async function getComtradePartnerNames() {
+  const now = Date.now();
+  if (now - partnerReferenceCache.fetchedAt > 24 * 60 * 60 * 1000 || partnerReferenceCache.byCode.size === 0) {
+    const response = await fetch("https://comtradeapi.un.org/files/v1/app/reference/partnerAreas.json");
+    if (!response.ok) throw new Error("Unable to load UN Comtrade partner reference (HTTP " + response.status + ").");
+    const body = await response.json();
+    const byCode = new Map();
+    for (const item of (body.results || [])) {
+      const code = Number(item.PartnerCode ?? item.id);
+      const name = String(item.PartnerDesc || item.text || "").trim();
+      if (Number.isFinite(code) && name) byCode.set(code, name);
+    }
+    partnerReferenceCache = { fetchedAt: now, byCode };
+  }
+  return partnerReferenceCache.byCode;
+}
 
 async function getComtradeReporterCode(iso3) {
   const now = Date.now();
@@ -152,14 +170,15 @@ app.get("/api/research", async (req, res) => {
     const importsPartners = await fetchFlow("M");
     const exportsPartners = await fetchFlow("X");
 
+    const partnerNames = await getComtradePartnerNames();
     const clean = (r) => ({
       year: Number(String(r.period).slice(0, 4)),
       period: r.period,
       flow: r.flowCode,
       partnerCode: r.partnerCode,
-      partner: r.partnerDesc || (Number(r.partnerCode) === 0 ? "World" : "Unspecified"),
+      partner: r.partnerDesc || (Number(r.partnerCode) === 0 ? "World" : partnerNames.get(Number(r.partnerCode)) || "Unmapped partner (" + r.partnerCode + ")"),
       hsCode: r.cmdCode,
-      product: r.cmdDesc || `HS ${r.cmdCode}`,
+      product: r.cmdDesc || \`HS \${r.cmdCode}\`,
       tradeValue: Number(r.primaryValue) || 0,
       netWeight: r.netWgt == null ? null : Number(r.netWgt),
       quantity: r.qty == null ? null : Number(r.qty),

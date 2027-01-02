@@ -287,7 +287,7 @@ app.get("/api/census-research", async (req, res) => {
   const reporterName = String(req.query.reporterName || "United States");
   const start = Number(req.query.startYear), end = Number(req.query.endYear);
   if (reporterCode !== "840") return res.status(400).json({ error: "The Census source provides US-reported trade data. Select United States as the reporting country." });
-  if (!/^\\d{4}(?:\\d{2})?$/.test(code)) return res.status(400).json({ error: "US Census HS searches support 4- or 6-digit HS codes. Eight-digit codes are not available in this HS dataset." });
+  if (!/^\d{4}(?:\d{2})?$/.test(code)) return res.status(400).json({ error: "US Census HS searches support 4- or 6-digit HS codes. Eight-digit codes are not available in this HS dataset." });
   const currentYear = new Date().getUTCFullYear();
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 2010 || end > currentYear || start > end || end - start > 9) {
     return res.status(400).json({ error: "US Census monthly trade data is available from 2010 onward. Choose a period of up to 10 years." });

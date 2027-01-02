@@ -9,7 +9,7 @@ import "./style.css";
 
 countries.registerLocale(en);
 const countryOptions = Object.entries(countries.getNames("en", {select:"official"}))
-  .map(([alpha2,name])=>({code:Number(countries.getNumericCode(alpha2)),name}))
+  .map(([alpha2,name])=>({code:Number(countries.alpha2ToNumeric(alpha2)),name}))
   .filter(c=>Number.isFinite(c.code))
   .sort((a,b)=>a.name.localeCompare(b.name));
 const fmt = (n) => new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n || 0);
